@@ -65,7 +65,7 @@ install)
 </dict></plist>
 EOF
     launchctl bootstrap "gui/$UID" "$AGENT"
-    echo "Installed. Log: ~/Library/Logs/FlowLED.log" ;;
+    echo "Installed." ;;
 uninstall)
     stop
     rm -rf "$APP" "$AGENT"

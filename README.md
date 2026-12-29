@@ -42,4 +42,8 @@ app gives the light back.
 Options: `--work-only` keeps the light off during breaks (the installed app uses it), and
 `--test` blinks the light three times.
 
-State changes are logged to `~/Library/Logs/FlowLED.log`.
+Only problems are logged, to the macOS system log:
+
+```bash
+log show --last 1h --predicate 'subsystem == "local.flowled"'
+```

@@ -3,6 +3,7 @@
 //   --work-only   light only for focus sessions, not for breaks
 import AppKit
 import IOKit.hid
+import os
 
 let flowBundleID = "design.yugen.Flow"
 let pollInterval: TimeInterval = 2       // while the Mac is in use
@@ -10,24 +11,16 @@ let idlePollInterval: TimeInterval = 10  // without input, only a phone or a scr
 let testMode = CommandLine.arguments.contains("--test")
 let workOnly = CommandLine.arguments.contains("--work-only")
 
-// MARK: - Log (state changes only)
+// MARK: - Problems
 
-let logURL = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Logs/FlowLED.log")
-var lastMessage: [String: String] = [:]
+let logger = Logger(subsystem: "local.flowled", category: "app")
+var currentProblem: [String: String] = [:]
 
-/// Writes a message only when it differs from the previous one on the same topic.
-func log(_ topic: String, _ message: String) {
-    guard lastMessage[topic] != message else { return }
-    lastMessage[topic] = message
-    let line = Data("\(Date().formatted(.iso8601)) \(topic): \(message)\n".utf8)
-    if let handle = try? FileHandle(forWritingTo: logURL) {
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: line)
-        try? handle.close()
-    } else {
-        try? line.write(to: logURL)
-    }
+/// Sends a problem to the system log once, not on every retry. `nil` means it is solved.
+func report(_ topic: String, _ problem: String?) {
+    guard currentProblem[topic] != problem else { return }
+    currentProblem[topic] = problem
+    if let problem { logger.error("\(topic, privacy: .public): \(problem, privacy: .public)") }
 }
 
 // MARK: - Caps Lock LED
@@ -64,12 +57,12 @@ final class CapsLockLED {
                 self.manager = manager
                 target = (device, element)
                 watchCapsLockKey(on: device)
-                log("keyboard", "connected")
+                report("keyboard", nil)
                 return
             }
             IOHIDDeviceClose(device, 0)
         }
-        log("keyboard", failure)
+        report("keyboard", failure)
     }
 
     /// macOS changes the LED when Caps Lock is pressed, so write our value again right after.
@@ -96,13 +89,12 @@ final class CapsLockLED {
         let value = IOHIDValueCreateWithIntegerValue(kCFAllocatorDefault, element, 0, on ? 1 : 0)
         let result = IOHIDDeviceSetValue(device, element, value)
         guard result == kIOReturnSuccess else {
-            log("keyboard", "write failed (0x\(String(UInt32(bitPattern: result), radix: 16))), reconnecting")
+            report("keyboard", "write failed (0x\(String(UInt32(bitPattern: result), radix: 16))), reconnecting")
             IOHIDDeviceUnscheduleFromRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDDeviceClose(device, 0)
             target = nil
             return false
         }
-        log("led", on ? "on" : "off")
         return true
     }
 
@@ -127,7 +119,7 @@ func askFlow(_ code: String) -> String? {
         return reply.paramDescriptor(forKeyword: keyDirectObject)?.stringValue
     } catch {
         let code = (error as NSError).code
-        log("flow", code == Int(errAEEventNotPermitted)
+        report("flow", code == Int(errAEEventNotPermitted)
             ? "waiting for the Automation permission" : "not answering (\(code))")
         return nil
     }
@@ -151,10 +143,10 @@ let decoder: JSONDecoder = {
 func flowStatus() -> FlowStatus? {
     guard let json = askFlow("GetTmJSN") else { return nil }
     guard let status = try? decoder.decode(FlowStatus.self, from: Data(json.utf8)) else {
-        log("flow", "sent an unexpected reply")
+        report("flow", "sent an unexpected reply")
         return nil
     }
-    log("flow", "\(status.state) (\(status.phase))")
+    report("flow", nil)
     return status
 }
 
@@ -192,7 +184,6 @@ final class Monitor {
         lastCheck = Date()
         // Never ask a closed Flow: the event would launch it.
         status = flowIsOpen ? flowStatus() : nil
-        if !flowIsOpen { log("flow", "not open") }
         led.set(status?.lightsLED ?? false)
         updateTimer()
     }
@@ -235,11 +226,9 @@ app.setActivationPolicy(.accessory)
 let me = NSRunningApplication.current
 if let id = Bundle.main.bundleIdentifier,
    NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0 != me }) {
-    log("app", "another copy is already running")
     exit(0)
 }
 
-log("app", "started")
 let led = CapsLockLED()
 IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)   // shows the system prompt the first time
 
