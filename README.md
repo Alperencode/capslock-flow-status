@@ -39,7 +39,7 @@ through IOKit's HID API. Flow sends no event when its timer changes, so it has t
 The Caps Lock key keeps working, but the light no longer shows whether it is on. Quitting the
 app gives the light back.
 
-Options: `--work-only` keeps the light off during breaks (the installed app uses it), and
+Options: `--include-breaks` keeps the light on during breaks too, and
 `--test` blinks the light three times.
 
 Only problems are logged, to the macOS system log:

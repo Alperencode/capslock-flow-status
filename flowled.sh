@@ -58,7 +58,7 @@ install)
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
     <key>Label</key><string>$ID</string>
-    <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/FlowLED</string><string>--work-only</string></array>
+    <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/FlowLED</string></array>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
     <key>LimitLoadToSessionType</key><string>Aqua</string>

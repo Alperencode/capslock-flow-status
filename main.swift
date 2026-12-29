@@ -1,6 +1,6 @@
-// FlowLED: lights the built-in Caps Lock LED while the Flow timer is running.
-//   --test        blink the LED three times, then quit
-//   --work-only   light only for focus sessions, not for breaks
+// FlowLED: lights the built-in Caps Lock LED while a Flow focus session is running.
+//   --test             blink the LED three times, then quit
+//   --include-breaks   light during breaks too
 import AppKit
 import IOKit.hid
 import os
@@ -9,7 +9,7 @@ let flowBundleID = "design.yugen.Flow"
 let pollInterval: TimeInterval = 2       // while the Mac is in use
 let idlePollInterval: TimeInterval = 10  // without input, only a phone or a script can change the timer
 let testMode = CommandLine.arguments.contains("--test")
-let workOnly = CommandLine.arguments.contains("--work-only")
+let includeBreaks = CommandLine.arguments.contains("--include-breaks")
 
 // MARK: - Problems
 
@@ -131,7 +131,7 @@ struct FlowStatus: Decodable {
     let phase: String           // flow, shortBreak, longBreak
     let willCompleteAt: Date?   // only while running
 
-    var lightsLED: Bool { state == "running" && (!workOnly || phase == "flow") }
+    var lightsLED: Bool { state == "running" && (includeBreaks || phase == "flow") }
 }
 
 let decoder: JSONDecoder = {
