@@ -19,18 +19,25 @@ Requires macOS and the Xcode Command Line Tools.
 This builds `~/Applications/FlowLED.app` and starts it at every login. macOS asks for
 two permissions:
 
-- **Input Monitoring**, needed to reach the keyboard's light. Key presses are not read.
+- **Input Monitoring**, needed to reach the keyboard's light. The only key it
+  listens for is Caps Lock.
 - **Automation**, needed to ask Flow for its timer state.
 
-After a code change, macOS may ask for them again, because the app is signed ad hoc.
+After a code change, macOS asks for them again, because the app is signed ad hoc.
 
 To remove it, run `./flowled.sh uninstall`.
 
 ## How it works
 
-Every 2 seconds, `main.swift` asks Flow for its state through Flow's AppleScript commands
-and writes the Caps Lock LED through IOKit's HID API. The Caps Lock key keeps working, but
-the light no longer shows whether it is on. Quitting the app gives the light back.
+`main.swift` reads Flow's timer through its AppleScript commands and writes the Caps Lock LED
+through IOKit's HID API. Flow sends no event when its timer changes, so it has to be asked:
+
+- every 2 seconds while the Mac is in use
+- every 10 seconds without keyboard or mouse input, and when the current session is due to end
+- never while Flow is closed; its launch arrives as a macOS event
+
+The Caps Lock key keeps working, but the light no longer shows whether it is on. Quitting the
+app gives the light back.
 
 Options: `--work-only` keeps the light off during breaks (the installed app uses it), and
 `--test` blinks the light three times.

@@ -5,7 +5,8 @@ import AppKit
 import IOKit.hid
 
 let flowBundleID = "design.yugen.Flow"
-let pollInterval: TimeInterval = 2
+let pollInterval: TimeInterval = 2       // while the Mac is in use
+let idlePollInterval: TimeInterval = 10  // without input, only a phone or a script can change the timer
 let testMode = CommandLine.arguments.contains("--test")
 let workOnly = CommandLine.arguments.contains("--work-only")
 
@@ -34,6 +35,8 @@ func log(_ topic: String, _ message: String) {
 final class CapsLockLED {
     private var manager: IOHIDManager?
     private var target: (device: IOHIDDevice, element: IOHIDElement)?
+    private var isOn = false
+    var isConnected: Bool { target != nil }
 
     private func connect() {
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -60,6 +63,7 @@ final class CapsLockLED {
             if let element = (IOHIDDeviceCopyMatchingElements(device, match, 0) as? [IOHIDElement])?.first {
                 self.manager = manager
                 target = (device, element)
+                watchCapsLockKey(on: device)
                 log("keyboard", "connected")
                 return
             }
@@ -68,14 +72,32 @@ final class CapsLockLED {
         log("keyboard", failure)
     }
 
+    /// macOS changes the LED when Caps Lock is pressed, so write our value again right after.
+    /// The filter limits the callback to that one key.
+    private func watchCapsLockKey(on device: IOHIDDevice) {
+        IOHIDDeviceSetInputValueMatching(device, [
+            kIOHIDElementUsagePageKey: kHIDPage_KeyboardOrKeypad,
+            kIOHIDElementUsageKey: kHIDUsage_KeyboardCapsLock,
+        ] as CFDictionary)
+        IOHIDDeviceRegisterInputValueCallback(device, { context, _, _, _ in
+            let led = Unmanaged<CapsLockLED>.fromOpaque(context!).takeUnretainedValue()
+            for delay in [0.1, 0.5] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { led.set(led.isOn) }
+            }
+        }, Unmanaged.passUnretained(self).toOpaque())
+        IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+    }
+
     @discardableResult
     func set(_ on: Bool) -> Bool {
+        isOn = on
         if target == nil { connect() }
         guard let (device, element) = target else { return false }
         let value = IOHIDValueCreateWithIntegerValue(kCFAllocatorDefault, element, 0, on ? 1 : 0)
         let result = IOHIDDeviceSetValue(device, element, value)
         guard result == kIOReturnSuccess else {
             log("keyboard", "write failed (0x\(String(UInt32(bitPattern: result), radix: 16))), reconnecting")
+            IOHIDDeviceUnscheduleFromRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDDeviceClose(device, 0)
             target = nil
             return false
@@ -111,20 +133,98 @@ func askFlow(_ code: String) -> String? {
     }
 }
 
-func isSessionRunning() -> Bool {
-    // Checked first because sending an event to a closed app would launch it.
-    guard !NSRunningApplication.runningApplications(withBundleIdentifier: flowBundleID).isEmpty else {
-        log("flow", "not open")
-        return false
+/// The part of Flow's timerStatusJSON reply that matters here.
+struct FlowStatus: Decodable {
+    let state: String           // pending, running, paused
+    let phase: String           // flow, shortBreak, longBreak
+    let willCompleteAt: Date?   // only while running
+
+    var lightsLED: Bool { state == "running" && (!workOnly || phase == "flow") }
+}
+
+let decoder: JSONDecoder = {
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    return decoder
+}()
+
+func flowStatus() -> FlowStatus? {
+    guard let json = askFlow("GetTmJSN") else { return nil }
+    guard let status = try? decoder.decode(FlowStatus.self, from: Data(json.utf8)) else {
+        log("flow", "sent an unexpected reply")
+        return nil
     }
-    guard let state = askFlow("StateCom") else { return false }   // pending, running, paused
-    guard state == "running", workOnly else {
-        log("flow", state)
-        return state == "running"
+    log("flow", "\(status.state) (\(status.phase))")
+    return status
+}
+
+// MARK: - Monitor
+
+/// Flow announces nothing when its timer changes, so it has to be asked. This asks only while
+/// Flow is open, and rarely while nobody is using the Mac.
+final class Monitor {
+    private let led: CapsLockLED
+    private var timer: Timer?
+    private var flowIsOpen = false
+    private var status: FlowStatus?
+    private var lastCheck = Date.distantPast
+
+    init(led: CapsLockLED) { self.led = led }
+
+    func start() {
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.bundleIdentifier == flowBundleID else { return }
+                self?.flowIsOpen = name == NSWorkspace.didLaunchApplicationNotification
+                self?.check()
+            }
+        }
+        center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.check()
+        }
+        flowIsOpen = !NSRunningApplication.runningApplications(withBundleIdentifier: flowBundleID).isEmpty
+        check()
     }
-    let phase = askFlow("PhaseCom") ?? "unknown"                  // flow, shortBreak, longBreak
-    log("flow", "running (\(phase))")
-    return phase == "flow"
+
+    private func check() {
+        lastCheck = Date()
+        // Never ask a closed Flow: the event would launch it.
+        status = flowIsOpen ? flowStatus() : nil
+        if !flowIsOpen { log("flow", "not open") }
+        led.set(status?.lightsLED ?? false)
+        updateTimer()
+    }
+
+    /// With Flow closed and the keyboard connected, there is nothing to poll.
+    private func updateTimer() {
+        guard flowIsOpen || !led.isConnected else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in self?.tick() }
+        timer.tolerance = pollInterval / 4   // lets macOS combine wake-ups
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func tick() {
+        if canSkipCheck { return }
+        check()
+    }
+
+    private var canSkipCheck: Bool {
+        guard led.isConnected, let status else { return false }
+        let sinceCheck = Date().timeIntervalSince(lastCheck)
+        if sinceCheck >= idlePollInterval { return false }
+        if let end = status.willCompleteAt, Date() >= end { return false }
+        let anyInput = CGEventType(rawValue: ~0)!
+        let sinceInput = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
+        return sinceInput > sinceCheck + 0.5   // the margin catches a click handled just after a check
+    }
 }
 
 // MARK: - Main
@@ -164,8 +264,6 @@ for number in [SIGTERM, SIGINT] {
 NotificationCenter.default.addObserver(
     forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in led.restore() }
 
-// Rewritten on every tick, since macOS resets the LED when Caps Lock is pressed or the Mac wakes.
-let timer = Timer(timeInterval: pollInterval, repeats: true) { _ in led.set(isSessionRunning()) }
-RunLoop.main.add(timer, forMode: .common)
-timer.fire()
+let monitor = Monitor(led: led)
+monitor.start()
 app.run()

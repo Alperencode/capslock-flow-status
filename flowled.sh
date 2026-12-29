@@ -26,6 +26,13 @@ EOF
     codesign --force --sign - build/FlowLED.app
 }
 
+code_hash() { codesign -dvvv "$1" 2>&1 | grep '^CDHash=' || true; }
+
+forget_permissions() {
+    tccutil reset ListenEvent "$ID" >/dev/null 2>&1 || true
+    tccutil reset AppleEvents "$ID" >/dev/null 2>&1 || true
+}
+
 stop() {
     launchctl bootout "gui/$UID/$ID" 2>/dev/null || true
     pkill -x FlowLED 2>/dev/null || true
@@ -37,6 +44,12 @@ build) build ;;
 install)
     build
     stop
+    # macOS ties permissions to the exact build. Drop the old ones so that it asks again
+    # instead of silently refusing the new build.
+    if [ -d "$APP" ] && [ "$(code_hash "$APP")" != "$(code_hash build/FlowLED.app)" ]; then
+        forget_permissions
+        echo "New build: macOS will ask for the permissions again."
+    fi
     mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents"
     rm -rf "$APP"
     cp -R build/FlowLED.app "$APP"
@@ -56,8 +69,7 @@ EOF
 uninstall)
     stop
     rm -rf "$APP" "$AGENT"
-    tccutil reset ListenEvent "$ID" >/dev/null 2>&1 || true
-    tccutil reset AppleEvents "$ID" >/dev/null 2>&1 || true
+    forget_permissions
     echo "Removed." ;;
 *) sed -n 2p "$0"; exit 1 ;;
 esac
