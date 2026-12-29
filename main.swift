@@ -6,8 +6,7 @@ import IOKit.hid
 import os
 
 let flowBundleID = "design.yugen.Flow"
-let pollInterval: TimeInterval = 2       // while the Mac is in use
-let idlePollInterval: TimeInterval = 10  // without input, only a phone or a script can change the timer
+let pollInterval: TimeInterval = 2
 let testMode = CommandLine.arguments.contains("--test")
 let includeBreaks = CommandLine.arguments.contains("--include-breaks")
 
@@ -129,20 +128,13 @@ func askFlow(_ code: String) -> String? {
 struct FlowStatus: Decodable {
     let state: String           // pending, running, paused
     let phase: String           // flow, shortBreak, longBreak
-    let willCompleteAt: Date?   // only while running
 
     var lightsLED: Bool { state == "running" && (includeBreaks || phase == "flow") }
 }
 
-let decoder: JSONDecoder = {
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    return decoder
-}()
-
 func flowStatus() -> FlowStatus? {
     guard let json = askFlow("GetTmJSN") else { return nil }
-    guard let status = try? decoder.decode(FlowStatus.self, from: Data(json.utf8)) else {
+    guard let status = try? JSONDecoder().decode(FlowStatus.self, from: Data(json.utf8)) else {
         report("flow", "sent an unexpected reply")
         return nil
     }
@@ -153,13 +145,11 @@ func flowStatus() -> FlowStatus? {
 // MARK: - Monitor
 
 /// Flow announces nothing when its timer changes, so it has to be asked. This asks only while
-/// Flow is open, and rarely while nobody is using the Mac.
+/// Flow is open.
 final class Monitor {
     private let led: CapsLockLED
     private var timer: Timer?
     private var flowIsOpen = false
-    private var status: FlowStatus?
-    private var lastCheck = Date.distantPast
 
     init(led: CapsLockLED) { self.led = led }
 
@@ -181,9 +171,8 @@ final class Monitor {
     }
 
     private func check() {
-        lastCheck = Date()
         // Never ask a closed Flow: the event would launch it.
-        status = flowIsOpen ? flowStatus() : nil
+        let status = flowIsOpen ? flowStatus() : nil
         led.set(status?.lightsLED ?? false)
         updateTimer()
     }
@@ -196,25 +185,10 @@ final class Monitor {
             return
         }
         guard timer == nil else { return }
-        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in self?.tick() }
+        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in self?.check() }
         timer.tolerance = pollInterval / 4   // lets macOS combine wake-ups
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-    }
-
-    private func tick() {
-        if canSkipCheck { return }
-        check()
-    }
-
-    private var canSkipCheck: Bool {
-        guard led.isConnected, let status else { return false }
-        let sinceCheck = Date().timeIntervalSince(lastCheck)
-        if sinceCheck >= idlePollInterval { return false }
-        if let end = status.willCompleteAt, Date() >= end { return false }
-        let anyInput = CGEventType(rawValue: ~0)!
-        let sinceInput = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
-        return sinceInput > sinceCheck + 0.5   // the margin catches a click handled just after a check
     }
 }
 

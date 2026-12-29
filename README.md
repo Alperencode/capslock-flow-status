@@ -32,8 +32,7 @@ To remove it, run `./flowled.sh uninstall`.
 `main.swift` reads Flow's timer through its AppleScript commands and writes the Caps Lock LED
 through IOKit's HID API. Flow sends no event when its timer changes, so it has to be asked:
 
-- every 2 seconds while the Mac is in use
-- every 10 seconds without keyboard or mouse input, and when the current session is due to end
+- every 2 seconds while Flow is open
 - never while Flow is closed; its launch arrives as a macOS event
 
 The Caps Lock key keeps working, but the light no longer shows whether it is on. Quitting the
